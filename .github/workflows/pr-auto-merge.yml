@@ -5,41 +5,57 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  auto-merge:
-    if: github.actor != 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Enable auto-merge
-        run: gh pr merge --auto --squash "$PR_URL"
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  dependabot-check:
-    if: github.actor == 'dependabot[bot]'
+  # The merge jobs below are gated on this job. The repository has no required
+  # status checks, so `gh pr merge --auto` would merge immediately; the tests
+  # must therefore pass here, in the same workflow, before anything merges.
+  verify:
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
+          cache: 'npm'
       - run: npm ci
-      - run: npm audit --audit-level=moderate || true
-      - run: npm test || true
+      - name: Audit dependencies (informational)
+        run: npm audit --audit-level=moderate || true
+      - name: Install Playwright browsers
+        run: npx playwright install chromium
+      - name: Run tests
+        run: npm test
 
-  dependabot-merge:
-    needs: dependabot-check
-    if: github.actor == 'dependabot[bot]'
+  auto-merge:
+    needs: verify
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - name: Approve and merge minor/patch
-        run: |
-          gh pr review --approve "$PR_URL"
-          gh pr merge --auto --squash "$PR_URL"
+      - name: Merge verified commit
+        run: gh pr merge --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # No approving review is required on main, and GitHub Actions is not
+  # permitted to approve pull requests, so this job merges without approving.
+  dependabot-merge:
+    needs: verify
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge verified commit
+        run: gh pr merge --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
